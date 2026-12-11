@@ -1,4 +1,4 @@
-name: Build OptiCam AI v4.0 NCNN Real-ESRGAN
+name: Build OptiCam AI v4.1 NCNN Real-ESRGAN
 
 on:
   push:
@@ -105,4 +105,3 @@ jobs:
           name: OptiCamAI-NCNN-RealESRGAN-debug-apk
           path: ${{ steps.locate.outputs.proj_dir }}/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
-          
