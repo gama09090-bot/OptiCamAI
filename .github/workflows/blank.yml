@@ -12,8 +12,16 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Unzip OptiCamAI source
-        run: unzip -o OptiCamAI_v2.0_Trained.zip -d opticam_src
+      - name: Find and Unzip OptiCamAI source
+        run: |
+          ZIP_FILE=$(find . -maxdepth 3 -iname "*.zip" | head -n 1)
+          echo "Found ZIP: $ZIP_FILE"
+          if [ -z "$ZIP_FILE" ]; then
+            echo "ERROR: Koi .zip file repository me nahi mili!"
+            ls -la
+            exit 1
+          fi
+          unzip -o "$ZIP_FILE" -d opticam_src
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
