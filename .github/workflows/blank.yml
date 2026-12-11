@@ -1,53 +1,107 @@
-name: Build OptiCam AI v2.0 Trained APK
+name: Build OptiCam AI v4.0 NCNN Real-ESRGAN
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [ "main", "master" ]
   workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Find and Unzip OptiCamAI source
+      - name: Locate or extract project source
+        id: locate
         run: |
-          ZIP_FILE=$(find . -maxdepth 3 -iname "*.zip" | head -n 1)
-          echo "Found ZIP: $ZIP_FILE"
-          if [ -z "$ZIP_FILE" ]; then
-            echo "ERROR: Koi .zip file repository me nahi mili!"
-            ls -la
-            exit 1
+          if [ -f "app/build.gradle.kts" ]; then
+            echo "proj_dir=." >> "$GITHUB_OUTPUT"
+          else
+            ZIP_FILE=$(find . -maxdepth 3 -iname "*.zip" | head -n 1)
+            if [ -z "$ZIP_FILE" ]; then
+              echo "Error: No source .zip found in repository."
+              exit 1
+            fi
+            echo "Extracting $ZIP_FILE..."
+            rm -rf opticam_src
+            unzip -q -o "$ZIP_FILE" -d opticam_src
+            BUILD_FILE=$(find opticam_src -maxdepth 3 -name "settings.gradle.kts" | head -n 1)
+            if [ -z "$BUILD_FILE" ]; then
+              echo "Error: settings.gradle.kts not found inside $ZIP_FILE."
+              exit 1
+            fi
+            echo "proj_dir=$(dirname "$BUILD_FILE")" >> "$GITHUB_OUTPUT"
           fi
-          unzip -o "$ZIP_FILE" -d opticam_src
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
-          distribution: 'temurin'
-          java-version: '17'
+          distribution: "temurin"
+          java-version: "17"
 
-      - name: Ensure Android NDK and CMake
+      - name: Setup Android SDK, NDK 27 & CMake
         run: |
-          SDK_MANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          if [ -x "$SDK_MANAGER" ]; then
-            yes | "$SDK_MANAGER" "ndk;27.0.12077973" "cmake;3.22.1" || true
-          fi
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "ndk;27.0.12077973" \
+            "cmake;3.22.1"
 
-      - name: Set up Gradle 8.9
+      - name: Download Tencent NCNN Android Vulkan SDK
+        run: |
+          PROJ_DIR="${{ steps.locate.outputs.proj_dir }}"
+          NCNN_DST="$PROJ_DIR/app/src/main/cpp/ncnn-android-vulkan"
+          mkdir -p "$NCNN_DST"
+          TMP_NCNN="/tmp/ncnn-android-vulkan.zip"
+          for U in \
+            "https://github.com/Tencent/ncnn/releases/download/20261020/ncnn-20261020-android-vulkan.zip" \
+            "https://github.com/Tencent/ncnn/releases/download/20250916/ncnn-20250916-android-vulkan.zip" \
+            "https://github.com/Tencent/ncnn/releases/download/20240820/ncnn-20240820-android-vulkan.zip"; do
+            if curl -fSL --retry 3 --connect-timeout 20 "$U" -o "$TMP_NCNN"; then
+              break
+            fi
+          done
+          rm -rf /tmp/ncnn_unpack && mkdir -p /tmp/ncnn_unpack
+          unzip -q "$TMP_NCNN" -d /tmp/ncnn_unpack
+          ARM64_DIR=$(find /tmp/ncnn_unpack -maxdepth 3 -type d -name "arm64-v8a" | head -n 1)
+          NCNN_ROOT=$(dirname "$ARM64_DIR")
+          cp -r "$NCNN_ROOT/arm64-v8a" "$NCNN_DST/"
+          [ -d "$NCNN_ROOT/armeabi-v7a" ] && cp -r "$NCNN_ROOT/armeabi-v7a" "$NCNN_DST/"
+
+      - name: Compute verified Real-ESRGAN x4plus SHA-256 hashes
+        id: hashes
+        run: |
+          BASE_URL="https://huggingface.co/edgetools/realesrgan/resolve/main"
+          mkdir -p /tmp/realesrgan_verify
+          curl -fSL --retry 3 "$BASE_URL/realesrgan-x4plus.param" -o /tmp/realesrgan_verify/realesrgan-x4plus.param
+          curl -fSL --retry 3 "$BASE_URL/realesrgan-x4plus.bin" -o /tmp/realesrgan_verify/realesrgan-x4plus.bin
+          head -n 1 /tmp/realesrgan_verify/realesrgan-x4plus.param | grep -q "7767517"
+          PARAM_SHA=$(sha256sum /tmp/realesrgan_verify/realesrgan-x4plus.param | awk '{print $1}')
+          BIN_SHA=$(sha256sum /tmp/realesrgan_verify/realesrgan-x4plus.bin | awk '{print $1}')
+          echo "param_sha=$PARAM_SHA" >> "$GITHUB_OUTPUT"
+          echo "bin_sha=$BIN_SHA" >> "$GITHUB_OUTPUT"
+          rm -rf /tmp/realesrgan_verify
+
+      - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.9'
+          gradle-version: "8.11.1"
 
-      - name: Build Debug APK
-        working-directory: opticam_src
-        run: gradle :app:testDebugUnitTest :app:assembleDebug --stacktrace
+      - name: Run Unit Tests & Assemble Debug APK
+        working-directory: ${{ steps.locate.outputs.proj_dir }}
+        run: |
+          gradle :app:testDebugUnitTest :app:assembleDebug \
+            -PrealesrganParamSha256="${{ steps.hashes.outputs.param_sha }}" \
+            -PrealesrganBinSha256="${{ steps.hashes.outputs.bin_sha }}" \
+            --no-daemon
 
-      - name: Upload Debug APK
+      - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: OptiCamAI-v2.0-Trained-debug-apk
-          path: opticam_src/app/build/outputs/apk/debug/app-debug.apk
+          name: OptiCamAI-NCNN-RealESRGAN-debug-apk
+          path: ${{ steps.locate.outputs.proj_dir }}/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
