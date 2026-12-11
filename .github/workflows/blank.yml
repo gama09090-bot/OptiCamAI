@@ -105,3 +105,4 @@ jobs:
           name: OptiCamAI-NCNN-RealESRGAN-debug-apk
           path: ${{ steps.locate.outputs.proj_dir }}/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+          
